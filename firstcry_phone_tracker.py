@@ -135,10 +135,10 @@ def main():
                             continue
                         status, image = cart_check(browser, link, title)
                         print(status, title, link)
-                        if status == "ok" or (status == "unknown" and pid not in seen.setdefault("warned", [])):
+                        if status in ("ok", "unknown"):  # others are retried next run
                             label = "ADDED TO CART OK" if status == "ok" else "CART NOT VERIFIED"
                             send(f"New {brand} ({label}): {title} - Rs {price}\n{link}")
-                            seen[brand if status == "ok" else "warned"].append(pid)
+                            seen[brand].append(pid)
                             if image:
                                 send_photo(page, image)
             except Exception as error:
