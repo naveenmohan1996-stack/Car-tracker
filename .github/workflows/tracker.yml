@@ -25,41 +25,14 @@ jobs:
         env:
           TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          python - <<'EOF'
-          import io, os, sys, time, urllib.request
-          from playwright.sync_api import sync_playwright
-          import firstcry_phone_tracker as t
-
-          real_open = urllib.request.urlopen
-
-          def browser_open(req, *args, **kwargs):
-              if not isinstance(req, urllib.request.Request):
-                  return real_open(req, *args, **kwargs)
-              with sync_playwright() as p:
-                  browser = p.chromium.launch()
-                  page = browser.new_page()
-                  page.goto(req.full_url, wait_until="domcontentloaded", timeout=60000)
-                  try:
-                      page.wait_for_selector("a[href*='/product-detail']", state="attached", timeout=30000)
-                  except Exception:
-                      print("No products appeared. Page title:", page.title())
-                  html = page.content()
-                  browser.close()
-              return io.BytesIO(html.encode())
-
-          urllib.request.urlopen = browser_open
-          t.TELEGRAM_BOT_TOKEN = os.environ['TOKEN']
-          t.TELEGRAM_CHAT_ID = os.environ['CHAT']
-          time.sleep = lambda seconds: sys.exit(0)
-          t.main()
-          EOF
+        run: python firstcry_phone_tracker.py
 
       - name: Remember cars already seen
+        if: always()
         run: |
-          if [ -f seen_cars.json ]; then
+          if [ -f seen_new.json ]; then
             git config user.name "tracker"
             git config user.email "tracker@users.noreply.github.com"
-            git add seen_cars.json
+            git add seen_new.json
             git diff --cached --quiet || (git commit -m "update seen cars" && git push)
           fi
