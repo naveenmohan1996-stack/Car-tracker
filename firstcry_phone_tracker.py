@@ -1,7 +1,4 @@
-"""FirstCry new-car alerts, phone version (Android, Pydroid 3).
-
-No extra installs needed. Fill in the Telegram details, then press Run.
-"""
+"""FirstCry car alerts."""
 import json
 import re
 import time
@@ -11,12 +8,12 @@ from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
+WANTED = ["porsche", "ferrari", "bmw", "audi", "ford", "mclaren", "nissan"]
+MAX_PRICE = 180  # only cars priced below this
 WATCH_PAGES = [
-    "https://www.firstcry.com/hotwheels/5/0/113?sort=newarrivals",
-    # "PASTE_FIRSTCRY_MATCHBOX_PAGE_LINK_HERE",  # remove the # after pasting
+    "https://www.firstcry.com/hotwheels/5/0/113",
 ]
 USER_AGENT = "Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36"
-MAX_PRICE = 180  # only cars priced below this
 NOT_MAINLINE = re.compile(
     r"\b(premium|pack|set|playset|track|monster|silver series|boulevard|car culture)\b",
     re.I,
@@ -24,7 +21,7 @@ NOT_MAINLINE = re.compile(
 CHECK_EVERY_SECONDS = 600
 SEEN_FILE = Path(__file__).with_name("seen_cars.json")
 
-# For phone alerts, fill these in (Telegram bot). Leave empty to skip.
+# Leave these empty. GitHub fills them from your secrets.
 TELEGRAM_BOT_TOKEN = ""
 TELEGRAM_CHAT_ID = ""
 
@@ -57,6 +54,7 @@ def fetch_cars(url):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=60) as response:
         html = response.read().decode("utf-8", "ignore")
+    print("size", len(html), "links", html.count("/product-detail"), html[:200])
     parser = Links()
     parser.feed(html)
     titles, prices = {}, {}
@@ -77,12 +75,14 @@ def fetch_cars(url):
 
 
 def wanted(title, price):
-    return price < MAX_PRICE and not NOT_MAINLINE.search(title)
+    if price >= MAX_PRICE or NOT_MAINLINE.search(title):
+        return False
+    return any(name in title.lower() for name in WANTED)
 
 
 def alert(title, price, link):
-    message = f"New: {title} - Rs {price}\n{link}"
-    print("\a" + message)
+    message = f"Found: {title} - Rs {price}\n{link}"
+    print(message)
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
         data = urllib.parse.urlencode(
             {"chat_id": TELEGRAM_CHAT_ID, "text": message}
@@ -100,14 +100,11 @@ def main():
                 matches = {k: v for k, v in cars.items() if wanted(v[0], v[1])}
                 print(datetime.now().strftime("%H:%M"), len(cars), "items,",
                       len(matches), "match")
-                if not matches:
-                    continue
-                first_run = url not in seen
                 known = set(seen.get(url, []))
                 for pid, car in matches.items():
-                    if not first_run and pid not in known:
+                    if pid not in known:
                         alert(*car)
-                    known.add(pid)
+                        known.add(pid)
                 seen[url] = sorted(known)
                 SEEN_FILE.write_text(json.dumps(seen))
             except Exception as error:
