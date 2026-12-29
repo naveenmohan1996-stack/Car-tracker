@@ -58,6 +58,15 @@ def fetch_cars(page, url):
     return {p: (t, prices[p], h) for p, (t, h) in titles.items() if p in prices}
 
 
+def buyable(page, link):
+    """True only if the product page offers Add to Cart and is not sold out."""
+    page.goto(link, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(4000)
+    text = page.inner_text("body").lower()
+    sold_out = "notify me" in text or "out of stock" in text
+    return "add to cart" in text and not sold_out
+
+
 def main():
     if not (TOKEN and CHAT):
         raise SystemExit("Telegram secrets are missing")
@@ -79,7 +88,11 @@ def main():
                     seen[brand] = sorted(matches)
                 else:
                     for pid, (title, price, link) in matches.items():
-                        if pid not in seen[brand]:
+                        if pid in seen[brand]:
+                            continue
+                        in_stock = buyable(page, link)
+                        print("in stock" if in_stock else "sold out", title, link)
+                        if in_stock:  # sold-out cars get checked again next run
                             send(f"New {brand}: {title} - Rs {price}\n{link}")
                             seen[brand].append(pid)
             except Exception as error:
