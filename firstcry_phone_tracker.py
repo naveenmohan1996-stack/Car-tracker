@@ -8,7 +8,7 @@ from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
-WANTED = ["porsche", "ferrari", "bmw", "audi", "ford", "mclaren", "nissan"]
+WANTED = ["porsche", "Benz", "ferrari", "bmw", "audi", "ford", "mclaren", "nissan"]
 MAX_PRICE = 180  # only cars priced below this
 WATCH_PAGES = [
     "https://www.firstcry.com/hotwheels/5/0/113",
