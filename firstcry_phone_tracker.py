@@ -14,6 +14,7 @@ PAGES = {
     "Matchbox": "https://www.firstcry.com/matchbox/5/0/161",
 }
 MAX_PRICE = 180
+PINCODE = "603210"
 SKIP = re.compile(r"\b(premium|pack|set|playset|track|monster|silver series|boulevard|car culture)\b", re.I)
 SEEN_FILE = Path("seen_new.json")
 TOKEN = os.environ.get("TOKEN", "")
@@ -58,46 +59,58 @@ def fetch_cars(page, url):
     return {p: (t, prices[p], h) for p, (t, h) in titles.items() if p in prices}
 
 
-def buyable(page, link, title):
-    """True only if the same car opens and can be added to cart."""
-    page.goto(link, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(4000)
+def clean(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
 
-    def clean(text):
-        return re.sub(r"[^a-z0-9]", "", text.lower())
 
-    if clean(title) not in clean(page.title()):
-        print("different car opened:", title, "| page shows:", page.title())
-        return False
-    text = page.inner_text("body").lower()
-    sold_out = "notify me" in text or "out of stock" in text
-    return "add to cart" in text and not sold_out
+def exact(words):
+    return re.compile(rf"^\s*({words})\s*$", re.I)
+
+
+def cart_check(browser, link, title):
+    """Add to a temporary guest cart. Returns (status, screenshot)."""
+    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = context.new_page()
+    try:
+        page.goto(link, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4000)
+        if clean(title) not in clean(page.title()):
+            return "different car", None
+        try:  # enter pincode if a box is shown
+            box = page.locator("input[placeholder*='incode' i]").first
+            box.fill(PINCODE, timeout=3000)
+            box.press("Enter")
+            page.wait_for_timeout(3000)
+        except Exception:
+            print("pincode box not found")
+        try:
+            page.get_by_text(exact("add to cart")).first.click(timeout=5000)
+        except Exception:
+            return "no add button", None
+        page.wait_for_timeout(4000)
+        try:
+            page.get_by_text(exact("go to cart|view cart")).first.click(timeout=5000)
+            page.wait_for_timeout(6000)
+        except Exception:
+            return "unknown", page.screenshot()
+        text = page.inner_text("body").lower()
+        bad = ("out of stock", "sold out", "undeliverable", "not deliverable", "cannot be delivered")
+        if any(word in text for word in bad):
+            return "blocked", None
+        status = "ok" if clean(title)[:20] in clean(text) else "unknown"
+        return status, page.screenshot()
+    finally:
+        context.close()
+
+
+def send_photo(page, image):
+    page.request.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+        multipart={"chat_id": CHAT, "photo": {"name": "cart.png", "mimeType": "image/png", "buffer": image}},
+    )
 
 
 def main():
     if not (TOKEN and CHAT):
         raise SystemExit("Telegram secrets are missing")
-    seen = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
-    failed = False
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page()
-        for brand, url in PAGES.items():
-            try:
-                cars = fetch_cars(page, url)
-                matches = {k: v for k, v in cars.items()
-                           if v[1] < MAX_PRICE and not SKIP.search(v[0])}
-                print(brand, len(cars), "items,", len(matches), "match")
-                if not cars:
-                    raise RuntimeError("no cars read")
-                if brand not in seen:  # first run: remember, don't flood
-                    send(f"{brand} tracker started: {len(cars)} items read, {len(matches)} cars saved.")
-                    seen[brand] = sorted(matches)
-                else:
-                    for pid, (title, price, link) in matches.items():
-                        if pid in seen[brand]:
-                            continue
-                        in_stock = buyable(page, link, title)
-                        print("in stock" if in_stock else "not available", title, link)
-                        if in_stock:  # others get checked again next run
-                            send(f"New {brand}: {title} -
+    seen = json.loads(SEEN_FILE.read_text()) if SEEN_F
