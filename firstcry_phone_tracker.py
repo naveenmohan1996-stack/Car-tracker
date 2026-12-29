@@ -58,10 +58,17 @@ def fetch_cars(page, url):
     return {p: (t, prices[p], h) for p, (t, h) in titles.items() if p in prices}
 
 
-def buyable(page, link):
-    """True only if the product page offers Add to Cart and is not sold out."""
+def buyable(page, link, title):
+    """True only if the same car opens and can be added to cart."""
     page.goto(link, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(4000)
+
+    def clean(text):
+        return re.sub(r"[^a-z0-9]", "", text.lower())
+
+    if clean(title) not in clean(page.title()):
+        print("different car opened:", title, "| page shows:", page.title())
+        return False
     text = page.inner_text("body").lower()
     sold_out = "notify me" in text or "out of stock" in text
     return "add to cart" in text and not sold_out
@@ -90,19 +97,7 @@ def main():
                     for pid, (title, price, link) in matches.items():
                         if pid in seen[brand]:
                             continue
-                        in_stock = buyable(page, link)
-                        print("in stock" if in_stock else "sold out", title, link)
-                        if in_stock:  # sold-out cars get checked again next run
-                            send(f"New {brand}: {title} - Rs {price}\n{link}")
-                            seen[brand].append(pid)
-            except Exception as error:
-                failed = True
-                print(brand, "check failed:", error)
-            SEEN_FILE.write_text(json.dumps(seen))
-        browser.close()
-    if failed:
-        raise SystemExit(1)
-
-
-if __name__ == "__main__":
-    main()
+                        in_stock = buyable(page, link, title)
+                        print("in stock" if in_stock else "not available", title, link)
+                        if in_stock:  # others get checked again next run
+                            send(f"New {brand}: {title} -
