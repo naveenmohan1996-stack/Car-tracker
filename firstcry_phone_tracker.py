@@ -1,115 +1,94 @@
-"""FirstCry car alerts."""
+"""Sends a Telegram message when FirstCry adds a new Hot Wheels or Matchbox car."""
 import json
+import os
 import re
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
-from html.parser import HTMLParser
 from pathlib import Path
 
-WANTED = ["porsche", "Benz", "ferrari", "bmw", "audi", "ford", "mclaren", "nissan"]
-MAX_PRICE = 180  # only cars priced below this
-WATCH_PAGES = [
-    "https://www.firstcry.com/hotwheels/5/0/113",
-]
-USER_AGENT = "Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36"
-NOT_MAINLINE = re.compile(
-    r"\b(premium|pack|set|playset|track|monster|silver series|boulevard|car culture)\b",
-    re.I,
-)
-CHECK_EVERY_SECONDS = 600
-SEEN_FILE = Path(__file__).with_name("seen_cars.json")
+from playwright.sync_api import sync_playwright
 
-# Leave these empty. GitHub fills them from your secrets.
-TELEGRAM_BOT_TOKEN = ""
-TELEGRAM_CHAT_ID = ""
+PAGES = {
+    "Hot Wheels": "https://www.firstcry.com/hotwheels/5/0/113",
+    "Matchbox": "https://www.firstcry.com/matchbox/5/0/161",
+}
+MAX_PRICE = 180
+SKIP = re.compile(r"\b(premium|pack|set|playset|track|monster|silver series|boulevard|car culture)\b", re.I)
+SEEN_FILE = Path("seen_new.json")
+TOKEN = os.environ.get("TOKEN", "")
+CHAT = os.environ.get("CHAT", "")
 
 
-class Links(HTMLParser):
-    """Collect [href, title, text] for every product link."""
-
-    def __init__(self):
-        super().__init__()
-        self.links, self.current = [], None
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        href = attrs.get("href") or ""
-        if tag == "a" and "/product-detail" in href:
-            self.current = [href, attrs.get("title") or "", ""]
-
-    def handle_data(self, data):
-        if self.current:
-            self.current[2] += data
-
-    def handle_endtag(self, tag):
-        if tag == "a" and self.current:
-            self.links.append(self.current)
-            self.current = None
+def send(text):
+    data = urllib.parse.urlencode({"chat_id": CHAT, "text": text}).encode()
+    urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/sendMessage", data=data, timeout=30)
+    time.sleep(1.5)  # Telegram limits how fast messages can be sent
 
 
-def fetch_cars(url):
-    """Return {product_id: (title, price, link)} from a listing page."""
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        html = response.read().decode("utf-8", "ignore")
-    print("size", len(html), "links", html.count("/product-detail"), html[:200])
-    parser = Links()
-    parser.feed(html)
+def fetch_cars(page, url):
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_selector("a[href*='/product-detail']", state="attached", timeout=30000)
+    last, same = 0, 0
+    for _ in range(60):  # scroll until no more products load
+        page.mouse.wheel(0, 20000)
+        more = page.get_by_text("Show More Products", exact=True)
+        if more.count() and more.first.is_visible():
+            more.first.click()
+        page.wait_for_timeout(1500)
+        count = page.locator("a[href*='/product-detail']").count()
+        same = same + 1 if count == last else 0
+        last = count
+        if same >= 4:
+            break
+    links = page.eval_on_selector_all(
+        "a[href*='/product-detail']",
+        "els => els.map(a => [a.href, a.title, a.textContent.trim()])",
+    )
     titles, prices = {}, {}
-    for href, title, text in parser.links:
+    for href, title, text in links:
         match = re.search(r"/(\d+)/product-detail", href)
         if not match:
             continue
-        pid, text = match.group(1), text.strip()
+        pid = match.group(1)
         if title:
-            titles[pid] = (title, urllib.parse.urljoin(url, href))
+            titles[pid] = (title, href)
         if pid not in prices and re.fullmatch(r"\d+(\.\d+)?", text) and float(text) >= 50:
             prices[pid] = float(text)
-    return {
-        pid: (title, prices[pid], link)
-        for pid, (title, link) in titles.items()
-        if pid in prices
-    }
-
-
-def wanted(title, price):
-    if price >= MAX_PRICE or NOT_MAINLINE.search(title):
-        return False
-    return any(name in title.lower() for name in WANTED)
-
-
-def alert(title, price, link):
-    message = f"Found: {title} - Rs {price}\n{link}"
-    print(message)
-    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-        data = urllib.parse.urlencode(
-            {"chat_id": TELEGRAM_CHAT_ID, "text": message}
-        ).encode()
-        api = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-        urllib.request.urlopen(api, data=data, timeout=30)
+    return {p: (t, prices[p], h) for p, (t, h) in titles.items() if p in prices}
 
 
 def main():
+    if not (TOKEN and CHAT):
+        raise SystemExit("Telegram secrets are missing")
     seen = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
-    while True:
-        for url in WATCH_PAGES:
+    failed = False
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        for brand, url in PAGES.items():
             try:
-                cars = fetch_cars(url)
-                matches = {k: v for k, v in cars.items() if wanted(v[0], v[1])}
-                print(datetime.now().strftime("%H:%M"), len(cars), "items,",
-                      len(matches), "match")
-                known = set(seen.get(url, []))
-                for pid, car in matches.items():
-                    if pid not in known:
-                        alert(*car)
-                        known.add(pid)
-                seen[url] = sorted(known)
-                SEEN_FILE.write_text(json.dumps(seen))
+                cars = fetch_cars(page, url)
+                matches = {k: v for k, v in cars.items()
+                           if v[1] < MAX_PRICE and not SKIP.search(v[0])}
+                print(brand, len(cars), "items,", len(matches), "match")
+                if not cars:
+                    raise RuntimeError("no cars read")
+                if brand not in seen:  # first run: remember, don't flood
+                    send(f"{brand} tracker started: {len(cars)} items read, {len(matches)} cars saved.")
+                    seen[brand] = sorted(matches)
+                else:
+                    for pid, (title, price, link) in matches.items():
+                        if pid not in seen[brand]:
+                            send(f"New {brand}: {title} - Rs {price}\n{link}")
+                            seen[brand].append(pid)
             except Exception as error:
-                print("Check failed:", error)
-        time.sleep(CHECK_EVERY_SECONDS)
+                failed = True
+                print(brand, "check failed:", error)
+            SEEN_FILE.write_text(json.dumps(seen))
+        browser.close()
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
