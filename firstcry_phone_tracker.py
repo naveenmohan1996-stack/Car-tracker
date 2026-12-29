@@ -113,4 +113,4 @@ def send_photo(page, image):
 def main():
     if not (TOKEN and CHAT):
         raise SystemExit("Telegram secrets are missing")
-    seen = json.loads(SEEN_FILE.read_text()) if SEEN_F
+       seen = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
