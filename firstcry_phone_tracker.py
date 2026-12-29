@@ -71,3 +71,84 @@ def cart_check(browser, link, title):
     """Add to a temporary guest cart. Returns (status, screenshot)."""
     context = browser.new_context(viewport={"width": 1280, "height": 900})
     page = context.new_page()
+    try:
+        page.goto(link, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4000)
+        if clean(title) not in clean(page.title()):
+            return "different car", None
+        try:  # enter pincode if a box is shown
+            box = page.locator("input[placeholder*='incode' i]").first
+            box.fill(PINCODE, timeout=3000)
+            box.press("Enter")
+            page.wait_for_timeout(3000)
+        except Exception:
+            print("pincode box not found")
+        try:
+            page.get_by_text(exact("add to cart")).first.click(timeout=5000)
+        except Exception:
+            return "no add button", None
+        page.wait_for_timeout(4000)
+        try:
+            page.get_by_text(exact("go to cart|view cart")).first.click(timeout=5000)
+            page.wait_for_timeout(6000)
+        except Exception:
+            return "unknown", page.screenshot()
+        text = page.inner_text("body").lower()
+        bad = ("out of stock", "sold out", "undeliverable", "not deliverable", "cannot be delivered")
+        if any(word in text for word in bad):
+            return "blocked", None
+        status = "ok" if clean(title)[:20] in clean(text) else "unknown"
+        return status, page.screenshot()
+    finally:
+        context.close()
+
+
+def send_photo(page, image):
+    page.request.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+        multipart={"chat_id": CHAT, "photo": {"name": "cart.png", "mimeType": "image/png", "buffer": image}},
+    )
+
+
+def main():
+    if not (TOKEN and CHAT):
+        raise SystemExit("Telegram secrets are missing")
+    seen = json.loads(SEEN_FILE.read_text()) if SEEN_FILE.exists() else {}
+    failed = False
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        for brand, url in PAGES.items():
+            try:
+                cars = fetch_cars(page, url)
+                matches = {k: v for k, v in cars.items()
+                           if v[1] < MAX_PRICE and not SKIP.search(v[0])}
+                print(brand, len(cars), "items,", len(matches), "match")
+                if not cars:
+                    raise RuntimeError("no cars read")
+                if brand not in seen:  # first run: remember, don't flood
+                    send(f"{brand} tracker started: {len(cars)} items read, {len(matches)} cars saved.")
+                    seen[brand] = sorted(matches)
+                else:
+                    for pid, (title, price, link) in matches.items():
+                        if pid in seen[brand]:
+                            continue
+                        status, image = cart_check(browser, link, title)
+                        print(status, title, link)
+                        if status == "ok" or (status == "unknown" and pid not in seen.setdefault("warned", [])):
+                            label = "ADDED TO CART OK" if status == "ok" else "CART NOT VERIFIED"
+                            send(f"New {brand} ({label}): {title} - Rs {price}\n{link}")
+                            seen[brand if status == "ok" else "warned"].append(pid)
+                            if image:
+                                send_photo(page, image)
+            except Exception as error:
+                failed = True
+                print(brand, "check failed:", error)
+            SEEN_FILE.write_text(json.dumps(seen))
+        browser.close()
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
