@@ -1,0 +1,29 @@
+name: FirstCry tracker
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: tracker
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check FirstCry once
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -c "
+          import os, sys, time
+          import firstcry_phone_tracker as t
+          t.TELEGRAM_BOT_TOKEN = os.environ['TOKEN']
+          t.TELEGRAM_CHAT_ID = os.environ['CHAT']
+          time.s
