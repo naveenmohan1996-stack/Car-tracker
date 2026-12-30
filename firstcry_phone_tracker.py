@@ -14,6 +14,7 @@ PAGES = {
     "Matchbox": "https://www.firstcry.com/matchbox/5/0/161",
 }
 MAX_PRICE = 180
+PINCODE = "603210"
 SKIP = re.compile(r"\b(premium|pack|set|playset|track|monster|silver series|boulevard|car culture)\b", re.I)
 SEEN_FILE = Path("seen_new.json")
 TOKEN = os.environ.get("TOKEN", "")
@@ -69,6 +70,20 @@ def available(page, link, title):
     top = page.inner_text("body")[:600]
     if clean(title) not in clean(top):
         print("different car on screen:", " ".join(top.split())[:200])
+        return False
+    try:
+        box = page.get_by_placeholder(re.compile("pincode", re.I)).first
+        box.scroll_into_view_if_needed(timeout=10000)
+        box.fill(PINCODE, timeout=5000)
+        check = re.compile("^check$", re.I)
+        page.get_by_text(check).filter(visible=True).first.click(timeout=5000)
+        page.wait_for_timeout(5000)
+    except Exception as error:
+        print("pincode check did not work:", str(error)[:150])
+    text = page.inner_text("body").lower()
+    bad = ("not deliverable", "undeliverable", "cannot be delivered", "not serviceable")
+    if any(word in text for word in bad):
+        print("not deliverable to", PINCODE, title)
         return False
     words = re.compile("^add to cart$", re.I)
     return page.get_by_text(words).filter(visible=True).count() > 0
