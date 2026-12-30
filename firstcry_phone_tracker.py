@@ -63,14 +63,23 @@ def clean(text):
 
 
 def available(page, link, title):
-    """True if the same car opens and shows an Add to Cart button."""
+    """True if a phone-sized page shows the same car with Add to Cart."""
     page.goto(link, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(4000)
-    if clean(title) not in clean(page.title()):
-        print("different car opened:", page.title())
+    page.wait_for_timeout(8000)  # FirstCry may swap the car after loading
+    top = page.inner_text("body")[:600]
+    if clean(title) not in clean(top):
+        print("different car on screen:", " ".join(top.split())[:200])
         return False
     words = re.compile("^add to cart$", re.I)
     return page.get_by_text(words).filter(visible=True).count() > 0
+
+
+def send_photo(page):
+    photo = {"name": "seen.png", "mimeType": "image/png", "buffer": page.screenshot()}
+    page.request.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+        multipart={"chat_id": CHAT, "photo": photo},
+    )
 
 
 def main():
@@ -81,6 +90,7 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
+        phone = browser.new_context(**p.devices["iPhone 13"]).new_page()
         for brand, url in PAGES.items():
             try:
                 cars = fetch_cars(page, url)
@@ -96,11 +106,12 @@ def main():
                     for pid, (title, price, link) in matches.items():
                         if pid in seen[brand]:
                             continue
-                        found = available(page, link, title)
+                        found = available(phone, link, title)
                         print("available" if found else "not available", title, link)
                         if found:  # others are checked again next run
                             send(f"New {brand}: {title} - Rs {price}\n{link}")
                             seen[brand].append(pid)
+                            send_photo(phone)
             except Exception as error:
                 failed = True
                 print(brand, "check failed:", error)
