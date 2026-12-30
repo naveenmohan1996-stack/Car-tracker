@@ -14,7 +14,6 @@ PAGES = {
     "Matchbox": "https://www.firstcry.com/matchbox/5/0/161",
 }
 MAX_PRICE = 180
-PINCODE = "603210"
 SKIP = re.compile(r"\b(premium|pack|set|playset|track|monster|silver series|boulevard|car culture)\b", re.I)
 SEEN_FILE = Path("seen_new.json")
 TOKEN = os.environ.get("TOKEN", "")
@@ -63,53 +62,15 @@ def clean(text):
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def exact(words):
-    return re.compile(rf"^\s*({words})\s*$", re.I)
-
-
-def cart_check(browser, link, title):
-    """Add to a temporary guest cart. Returns (status, screenshot)."""
-    context = browser.new_context(viewport={"width": 1280, "height": 900})
-    page = context.new_page()
-    try:
-        page.goto(link, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(4000)
-        if clean(title) not in clean(page.title()):
-            return "different car", None
-        try:  # enter pincode if a box is shown
-            box = page.locator("input[placeholder*='incode' i]").first
-            box.fill(PINCODE, timeout=3000)
-            box.press("Enter")
-            page.wait_for_timeout(3000)
-        except Exception:
-            print("pincode box not found")
-        try:
-            button = exact("add to cart")
-            page.get_by_text(button).first.click(timeout=5000)
-        except Exception:
-            return "no add button", None
-        page.wait_for_timeout(4000)
-        try:
-            link_text = exact("go to cart|view cart")
-            page.get_by_text(link_text).first.click(timeout=5000)
-            page.wait_for_timeout(6000)
-        except Exception:
-            return "unknown", page.screenshot()
-        text = page.inner_text("body").lower()
-        bad = ("out of stock", "sold out", "undeliverable", "not deliverable", "cannot be delivered")
-        if any(word in text for word in bad):
-            return "blocked", None
-        status = "ok" if clean(title)[:20] in clean(text) else "unknown"
-        return status, page.screenshot()
-    finally:
-        context.close()
-
-
-def send_photo(page, image):
-    page.request.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
-        multipart={"chat_id": CHAT, "photo": {"name": "cart.png", "mimeType": "image/png", "buffer": image}},
-    )
+def available(page, link, title):
+    """True if the same car opens and shows an Add to Cart button."""
+    page.goto(link, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(4000)
+    if clean(title) not in clean(page.title()):
+        print("different car opened:", page.title())
+        return False
+    words = re.compile("^add to cart$", re.I)
+    return page.get_by_text(words).filter(visible=True).count() > 0
 
 
 def main():
@@ -132,22 +93,14 @@ def main():
                     send(f"{brand} tracker started: {len(cars)} items read, {len(matches)} cars saved.")
                     seen[brand] = sorted(matches)
                 else:
-                    warned = seen.setdefault("warned", [])
                     for pid, (title, price, link) in matches.items():
                         if pid in seen[brand]:
                             continue
-                        status, image = cart_check(browser, link, title)
-                        print(status, title, link)
-                        added = status == "ok"
-                        if added or pid not in warned:
-                            label = "ADDED TO CART OK" if added else "CHECK YOURSELF: " + status
-                            send(f"New {brand} ({label}): {title} - Rs {price}\n{link}")
-                            if added:
-                                seen[brand].append(pid)
-                            else:
-                                warned.append(pid)
-                            if image:
-                                send_photo(page, image)
+                        found = available(page, link, title)
+                        print("available" if found else "not available", title, link)
+                        if found:  # others are checked again next run
+                            send(f"New {brand}: {title} - Rs {price}\n{link}")
+                            seen[brand].append(pid)
             except Exception as error:
                 failed = True
                 print(brand, "check failed:", error)
