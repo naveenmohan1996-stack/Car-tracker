@@ -63,6 +63,23 @@ def clean(text):
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def set_pincode(page):
+    """Set the delivery pincode once; the browser remembers it."""
+    try:
+        page.goto("https://www.firstcry.com", wait_until="domcontentloaded", timeout=60000)
+        opener = re.compile("enter pincode", re.I)
+        page.get_by_text(opener).filter(visible=True).first.click(timeout=15000)
+        box = page.get_by_placeholder(re.compile("delivery pincode", re.I))
+        box.fill(PINCODE, timeout=10000)
+        check = re.compile("^check$", re.I)
+        page.get_by_text(check).filter(visible=True).first.click(timeout=5000)
+        page.wait_for_timeout(5000)
+        ok = PINCODE in page.inner_text("body")
+        print("pincode set" if ok else "pincode not confirmed", PINCODE)
+    except Exception as error:
+        print("could not set pincode:", str(error)[:150])
+
+
 def available(page, link, title):
     """True if a phone-sized page shows the same car with Add to Cart."""
     page.goto(link, wait_until="domcontentloaded", timeout=60000)
@@ -71,15 +88,6 @@ def available(page, link, title):
     if clean(title) not in clean(top):
         print("different car on screen:", " ".join(top.split())[:200])
         return False
-    try:
-        box = page.get_by_placeholder(re.compile("pincode", re.I)).first
-        box.scroll_into_view_if_needed(timeout=10000)
-        box.fill(PINCODE, timeout=5000)
-        check = re.compile("^check$", re.I)
-        page.get_by_text(check).filter(visible=True).first.click(timeout=5000)
-        page.wait_for_timeout(5000)
-    except Exception as error:
-        print("pincode check did not work:", str(error)[:150])
     text = page.inner_text("body").lower()
     bad = ("not deliverable", "undeliverable", "cannot be delivered", "not serviceable")
     if any(word in text for word in bad):
@@ -106,6 +114,7 @@ def main():
         browser = p.chromium.launch()
         page = browser.new_page()
         phone = browser.new_context(**p.devices["iPhone 13"]).new_page()
+        set_pincode(phone)
         for brand, url in PAGES.items():
             try:
                 cars = fetch_cars(page, url)
